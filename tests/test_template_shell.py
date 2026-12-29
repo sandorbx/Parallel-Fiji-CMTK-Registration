@@ -31,9 +31,12 @@ case "$tool" in
   test -n "$out"
   if [ "$tool" = warp ] && [[ "$out" == */sample_2/* ]] && [ "${FAIL:-}" = warp ]; then exit 7; fi
   if [ "$tool" = reformatx ] && [[ "$out" == *template_02.pending.nrrd ]] && [ "${FAIL:-}" = inverse ]; then exit 7; fi
-  if [ "$tool" = avg_adm ] && [ "${FAIL:-}" = adm ]; then echo "WARNING: incompatible grid"; fi
+  if [ "$tool" = avg_adm ] && [ "${FAIL:-}" = adm ]; then echo "WARNING: differing numbers of parameters; skipping this sample."; fi
+  if [ "$tool" = avg_adm ] && [ "${FAIL:-}" = adm_warning ]; then echo "WARNING: informational diagnostic"; fi
+  if [ "$tool" = reformatx ] && [[ "$out" == *template_02.pending.nrrd ]] && [ "${FAIL:-}" = empty ]; then : > "$out"; exit 0; fi
   printf mock > "$out";;
  similarity)
+  if [ "${FAIL:-}" = ncc_error ]; then echo "similarity failed"; exit 2; fi
   if [ "${FAIL:-}" = ncc ]; then printf 'SIM\tNCC\nSIMval\tnan\n'; else
     if [[ "${@: -1}" == *template_01.pending.nrrd ]]; then
       ncc=0.995
@@ -49,7 +52,7 @@ case "$tool" in
 esac
 """)
     mock.chmod(0o755)
-    for failure in ("", "cap", "stability", "warp", "adm", "inverse", "ncc"):
+    for failure in ("", "cap", "stability", "adm_warning", "ncc", "ncc_error", "warp", "adm", "inverse", "empty"):
         root=base/("success" if not failure else failure); root.mkdir()
         js=("""
 function replace(s,a,b) { return s.split(a).join(b); }
@@ -74,16 +77,21 @@ const init_mode='--centers-of-mass',aff_metric='--nmi',warp_metric='--nmi',dof1=
         trace=root/"trace"; env=dict(os.environ,PATH=str(bin)+":"+os.environ["PATH"],TRACE=str(trace),FAIL=failure)
         run=subprocess.run(["bash",str(script)],env=env,capture_output=True,text=True,check=True)
         status=(root/"pipeline_status.txt").read_text().strip()
-        assert (status=="0")== (failure in ("","cap","stability")), (failure,status,run.stdout)
+        success = failure in ("","cap","stability","adm_warning","ncc","ncc_error")
+        capped = failure in ("cap","ncc","ncc_error")
+        assert (status=="0")==success, (failure,status,run.stdout)
         outputs=list(root.glob("iteration_*/template_0?.nrrd"))
-        if failure in ("","cap","stability"):
-            rounds=3 if failure=="cap" else 2
+        if success:
+            rounds=3 if capped else 2
             assert len(outputs)==rounds*2,(failure,outputs)
             assert (root/"latest_iteration.txt").read_text().strip()==f"iteration_{rounds}"
-            assert (root/"convergence.txt").read_text().strip()==("MAX_ITERATIONS_REACHED" if failure=="cap" else "CONVERGED")
+            assert (root/"convergence.txt").read_text().strip()==("MAX_ITERATIONS_REACHED" if capped else "CONVERGED")
             assert len((root/"iterations.tsv").read_text().splitlines())==rounds+1
             assert (root/"iteration_1"/"ncc.tsv").read_text().splitlines()[0]=="sample_id\tNCC"
-            assert ("sample_3\t0.96" in (root/"iteration_2"/"ncc.tsv").read_text()) == (failure!="cap")
+            assert ("sample_3\t0.96" in (root/"iteration_2"/"ncc.tsv").read_text()) == (not capped)
+            if failure in ("ncc","ncc_error"):
+                assert "sample_3\tNA" in (root/"iteration_2"/"ncc.tsv").read_text()
+                assert all(row.split("\t")[2:5] == ["NA","NA","NA"] for row in (root/"iterations.tsv").read_text().splitlines()[1:])
             assert "iteration_1/template_01.nrrd" in (root/"command.sh").read_text()
             assert "iteration_2/template_01.nrrd" in (root/"command.sh").read_text()
             for line in script.read_text().splitlines():
@@ -94,6 +102,6 @@ const init_mode='--centers-of-mass',aff_metric='--nmi',warp_metric='--nmi',dof1=
             assert script.read_text().count("--inverse")==6
         else:
             assert not outputs,(failure,outputs)
-        if failure in ("warp","ncc"):
+        if failure == "warp":
             assert "avg_adm" not in trace.read_text()
         print("PASS",failure or "3 samples/2 channels, two iterations and convergence (spaces + apostrophe, batches 2+1, NCC TSV)")
