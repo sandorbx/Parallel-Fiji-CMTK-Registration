@@ -75,11 +75,12 @@ const init_mode='--centers-of-mass',aff_metric='--nmi',warp_metric='--nmi',dof1=
         script=root/"command.sh";script.write_bytes(subprocess.check_output(["node",str(gen),str(root)]))
         subprocess.run(["bash","-n",str(script)],check=True)
         trace=root/"trace"; env=dict(os.environ,PATH=str(bin)+":"+os.environ["PATH"],TRACE=str(trace),FAIL=failure)
-        run=subprocess.run(["bash",str(script)],env=env,capture_output=True,text=True,check=True)
+        run=subprocess.run(["bash",str(script)],env=env,capture_output=True,text=True,check=False)
         status=(root/"pipeline_status.txt").read_text().strip()
         success = failure in ("","cap","stability","adm_warning","ncc","ncc_error")
         capped = failure in ("cap","ncc","ncc_error")
         assert (status=="0")==success, (failure,status,run.stdout)
+        assert run.returncode == int(status)
         outputs=list(root.glob("iteration_*/template_0?.nrrd"))
         if success:
             rounds=3 if capped else 2
@@ -105,3 +106,31 @@ const init_mode='--centers-of-mass',aff_metric='--nmi',warp_metric='--nmi',dof1=
         if failure == "warp":
             assert "avg_adm" not in trace.read_text()
         print("PASS",failure or "3 samples/2 channels, two iterations and convergence (spaces + apostrophe, batches 2+1, NCC TSV)")
+
+    # Optional integration check. Run the entire IJM with SciJava inputs
+    # supplied as globals, including recursive discovery and result paths.
+    if os.environ.get("IJ_CLASSPATH"):
+        images = base / "PIC inputs"
+        images.mkdir()
+        (images / "nested").mkdir()
+        for folder in (images, images / "nested"):
+            for channel in ("01", "02"):
+                (folder / f"fly_{channel}.PIC").touch()
+        params = f"""
+var preset="VNC",image_dir="{images}",reg_dir="{images}",refbrain="{base}/seed.nrrd";
+var res_skip=0,T=4,para=2,rx2=1,rx3=0,rx4=0,max_iterations=2,target_ncc=0.95;
+var require_stability=1,stability_ncc=0.99,show=0,dry_run=0;
+"""
+        fixture = base / "test.ijm"
+        fixture.write_text(params + "\n".join(line for line in macro.splitlines() if not line.startswith("#@")))
+        for count in (1, 2):
+            run = subprocess.run(["java", "-Djava.awt.headless=true", "-cp", os.environ["IJ_CLASSPATH"],
+                                  "ij.ImageJ", "-batch", str(fixture)], env=dict(env, FAIL=""),
+                                 capture_output=True, text=True, timeout=30, check=True)
+            assert "Convergence: CONVERGED" in run.stdout, (run.stdout, run.stderr)
+            runs = list(images.glob("Template_*"))
+            assert len(runs) == count
+            for folder in runs:
+                assert len((folder / "population.tsv").read_text().splitlines()) == 5
+                assert (folder / "iteration_2/template_02.nrrd").stat().st_size
+        print("PASS ImageJ interpreter, nested PIC discovery, repeat run, reporting")
