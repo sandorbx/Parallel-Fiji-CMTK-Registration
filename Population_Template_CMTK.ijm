@@ -9,7 +9,7 @@
 #@ String (visibility=MESSAGE, value=" Compute options                                       ", required=false) compute_options
 
 #@ boolean (label = "Skip final resolution step for speed", description="Skips the final resolution step in multi-level optimization, speeding up high-res images without notable quality loss") res_skip
-#@ Integer (label="Compute threads per sample job", style="slider", min=1, max=160, stepSize=1, value=16) T
+#@ Integer (label="Threads for warp and averaging", style="slider", min=1, max=160, stepSize=1, value=16) T
 #@ Integer (label="Number of parallel running jobs", style="slider", min=1, max=20, stepSize=1, value=1, description="When several scans are present, processing is scheduled in parallel groups (mind your available memory)") para
 
 #@ boolean (label = "Also create channel 02 template") rx2
@@ -267,13 +267,6 @@ function run_shell_script(script_text, log_dir, datestamp) {
 // ---------- Template-specific engine ----------
 // Each selected channel must be present exactly once in every sample.
 // The seed defines the output lattice but is not an extra population member.
-function comparable_path(path) {
-    path = replace(path, "\\", "/");
-    while (lengthOf(path) > 1 && endsWith(path, "/"))
-        path = substring(path, 0, lengthOf(path)-1);
-    if (platform == "windows") path = toLowerCase(path);
-    return path;
-}
 function scan_folders(dir) {
     dir = normalize_folder(dir);
     result = newArray(dir);
@@ -281,6 +274,8 @@ function scan_folders(dir) {
     Array.sort(entries);
     for (d = 0; d < entries.length; d++) {
         if (endsWith(entries[d], "/")) {
+            // Ignore our own generated runs when saving inside the input tree.
+            if (startsWith(entries[d], "Template_") && File.exists(dir + entries[d] + "population.tsv")) continue;
             child = scan_folders(dir + entries[d]);
             result = Array.concat(result, child);
         }
@@ -336,11 +331,6 @@ seed_native = "" + refbrain;
 input_native = "" + image_dir;
 output_native = "" + reg_dir;
 initial_seed = q(cmtk_path(seed_native));
-input_cmp = comparable_path(input_native);
-output_cmp = comparable_path(output_native);
-if (output_cmp == input_cmp || startsWith(output_cmp, input_cmp + "/"))
-    exit("Choose an output directory outside the input image tree. This prevents prior reformats from becoming specimens.");
-
 channels = newArray("01");
 if (rx2) channels = Array.concat(channels, "02");
 if (rx3) channels = Array.concat(channels, "03");
@@ -364,13 +354,15 @@ for (d = 0; d < folders.length; d++) {
         }
     }
 }
-if (sample_count < 2) exit("Template construction requires at least two samples with channel 01.");
+if (sample_count == 0) exit("No _01 images found in " + input_native);
 
 getDateAndTime(year, month, dayOfWeek, dayOfMonth, hour, minute, second, msec);
 stamp = "" + year + "-" + (month+1) + "-" + dayOfMonth + "_" + hour + "-" + minute + "-" + second + "-" + msec;
-run_native = normalize_folder(output_native) + "Template_" + stamp;
-if (File.exists(run_native)) exit("Run directory already exists: " + run_native);
+output_folder = normalize_folder(output_native);
+run_native = output_folder + "Template_" + stamp;
+while (File.exists(run_native)) run_native += "_new";
 File.makeDirectory(run_native);
+run_folder = normalize_folder(run_native);
 root = cmtk_path(run_native);
 manifest = "sample_id\tchannel\tsource_path\n";
 for (s = 0; s < sample_count; s++)
@@ -416,16 +408,16 @@ for (iteration = 1; iteration <= max_iterations; iteration++) {
         if (init_mode == "center-template") {
             init_option = " --initxlate";
         } else {
-            script += cmtk_tool("make_initial_affine") + threads + " " + init_mode + " " + seed + " " + source + " " + init + "\n";
+            script += "" + cmtk_tool("make_initial_affine") + " " + init_mode + " " + seed + " " + source + " " + init + "\n";
 
             init_option = " --initial " + init;
         }
-        script += cmtk_tool("registration") + threads + init_option + " " + aff_metric +
+        script += "" + cmtk_tool("registration") + init_option + " " + aff_metric +
             " --dofs " + dof1 + " --dofs " + dof2 + " --exploration " + affine_X +
             " --accuracy " + affine_accuracy + finalres + " -o " + aff + " " + seed + " " + source + "\n";
 
         // A nonzero Jacobian penalty is retained from the original template macro.
-        script += cmtk_tool("warp") + threads + " " + warp_metric + " --jacobian-weight 1e-5 " + speed +
+        script += "" + cmtk_tool("warp") + threads + " " + warp_metric + " --jacobian-weight 1e-5 " + speed +
             " -e " + X + " --grid-spacing " + G + " --energy-weight 1e-1 --refine " + R +
             " --coarsest " + C + " --ic-weight 0 --accuracy " + warp_accuracy + finalres + " -o " + w + " " + aff + "\n";
 
@@ -434,8 +426,8 @@ for (iteration = 1; iteration <= max_iterations; iteration++) {
             source_native = sample_sources[s*channels.length+ch];
             floating = q(cmtk_path(source_native));
             registered = q(sample_root + "/registered_" + channel + ".nrrd");
-            average_args[ch] += " " + registered;
-            script += cmtk_tool("reformatx") + threads + " --linear --float --pad-out 0 -o " + registered +
+            average_args[ch] = "" + average_args[ch] + " " + registered;
+            script += "" + cmtk_tool("reformatx") + " --linear --float --pad-out 0 -o " + registered +
                 " --floating " + floating + " " + seed + " " + w + "\n";
         }
 
@@ -445,11 +437,11 @@ for (iteration = 1; iteration <= max_iterations; iteration++) {
         // A missing NCC is a diagnostic limitation, not a failed registration.
         // Never allow an unavailable metric to satisfy the convergence criterion.
         awk_program = "$1==\"SIM\" { for(i=1;i<=NF;i++) if($i==\"NCC\") col=i } $1==\"SIMval\" && col && $col ~ /^[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?$/ { if($col>=-1 && $col<=1) { value=$col; good++ } } END { if(good==1) print id \"\\t\" value; else print id \"\\tNA\" }";
-        script += "if " + cmtk_tool("similarity") + threads + " --grey " + seed + " " + q(sample_root + "/registered_01.nrrd") + " > " + qc_raw + " 2>&1; then\n";
+        script += "if " + cmtk_tool("similarity") + " " + seed + " " + q(sample_root + "/registered_01.nrrd") + " > " + qc_raw + " 2>&1; then\n";
         script += "awk -v id=" + q(id) + " " + q(awk_program) + " " + qc_raw + " > " + qc_row + "\n";
         script += "else\nprintf '%s\\tNA\\n' " + q(id) + " > " + qc_row + "\nfi\n";
         script += ") > " + q(sample_root + "/sample.log") + " 2>&1 &\npids=\"$pids $!\"\n";
-        if ((s+1)%para == 0 || s+1 == sample_count) script += wait_batch();
+        if ((s+1)%para == 0 || s+1 == sample_count) script += "" + wait_batch();
     }
     script += "printf 'sample_id\\tNCC\\n' > " + q(round_root + "/ncc.tsv") + "\n";
     script += "cat" + qc_files + " >> " + q(round_root + "/ncc.tsv") + "\n";
@@ -460,20 +452,19 @@ for (iteration = 1; iteration <= max_iterations; iteration++) {
     meanwarp = q(round_root + "/mean_deformation.xform");
     adm_log = q(round_root + "/avg_adm.log");
     script += "echo 'Computing mean normalized deformation'\n";
-    script += cmtk_tool("avg_adm") + threads + " --no-ref-model --no-ref-data --output-warp " + meanwarp + warp_args + " > " + adm_log + " 2>&1\n";
+    script += "" + cmtk_tool("avg_adm") + threads + " --no-ref-model --no-ref-data --output-warp " + meanwarp + warp_args + " > " + adm_log + " 2>&1\n";
     script += "cat " + adm_log + "\n";
-    script += "test -s " + meanwarp + "\n";
     // A skipped warp changes the cohort; ordinary warnings are informational.
-    script += "if grep -Ei 'skipping this sample|differing numbers of parameters|incompatible grid|error:' " + adm_log + "; then echo 'ADM could not use the complete cohort; see avg_adm.log.'; exit 1; fi\n";
+    script += "if grep -Ei 'skipping this sample|differing numbers of parameters' " + adm_log + "; then echo 'ADM could not use the complete cohort; see avg_adm.log.'; exit 1; fi\n";
 
     for (ch = 0; ch < channels.length; ch++) {
         channel = channels[ch];
         mean = q(round_root + "/mean_intensity_" + channel + ".nrrd");
         pending = q(round_root + "/template_" + channel + ".pending.nrrd");
         script += "echo 'Averaging channel " + channel + "'\n";
-        script += cmtk_tool("average_images") + threads + " --avg --float --outfile-name " + mean + average_args[ch] + "\n";
+        script += "" + cmtk_tool("average_images") + threads + " --avg --float --outfile-name " + mean + average_args[ch] + "\n";
 
-        script += cmtk_tool("reformatx") + threads + " --linear --float --pad-out 0 -o " + pending +
+        script += "" + cmtk_tool("reformatx") + " --linear --float --pad-out 0 -o " + pending +
             " --floating " + mean + " -- " + seed + " --inverse " + meanwarp + "\n";
         script += "test -s " + pending + "\n";
     }
@@ -481,7 +472,7 @@ for (iteration = 1; iteration <= max_iterations; iteration++) {
     // from the population metric. It is not a displacement or Jacobian test.
     stability_raw = q(round_root + "/successive_template_similarity.txt");
     stability_row = q(round_root + "/successive_template_ncc.tsv");
-    script += "if " + cmtk_tool("similarity") + threads + " --grey " + seed + " " + q(round_root + "/template_01.pending.nrrd") + " > " + stability_raw + " 2>&1; then\n";
+    script += "if " + cmtk_tool("similarity") + " " + seed + " " + q(round_root + "/template_01.pending.nrrd") + " > " + stability_raw + " 2>&1; then\n";
     script += "awk -v id=template " + q(awk_program) + " " + stability_raw + " > " + stability_row + "\n";
     script += "else\nprintf 'template\\tNA\\n' > " + stability_row + "\nfi\n";
     script += "stability=$(awk '{print $2}' " + stability_row + ")\n";
@@ -503,49 +494,49 @@ for (iteration = 1; iteration <= max_iterations; iteration++) {
 }
 script += "if [ \"$converged\" -eq 1 ]; then printf 'CONVERGED\\n'; else printf 'MAX_ITERATIONS_REACHED\\n'; fi > " + verdict_path + "\n";
 script += "echo \"Template construction completed in $(($(date +%s)-start_time)) seconds\"\n";
-script += ")\nstatus=$?\nprintf '%s\\n' \"$status\" > " + q(root + "/pipeline_status.txt") + "\nexit 0\n";
+script += ")\nstatus=$?\nprintf '%s\\n' \"$status\" > " + q(root + "/pipeline_status.txt") + "\nexit \"$status\"\n";
 
-File.saveString(manifest, normalize_folder(run_native) + "population.tsv");
+File.saveString(manifest, run_folder + "population.tsv");
 print("Population: " + sample_count + " samples. Channels: " + channels.length);
 print("Seed: " + seed_native);
 print("Maximum iterations: " + max_iterations + "; target mean specimen NCC: " + target_ncc);
 if (require_stability) print("Also require successive-template NCC >= " + stability_ncc);
 print("Output: " + run_native);
-print("Registration threads per job: " + T + "; parallel jobs: " + para);
+print("Warp threads per job: " + T + "; parallel jobs: " + para);
 print("The seed is excluded from averaging unless it is explicitly present in the input population.");
-print("NCC evaluates registered channel 01 against the seed; it is not a guaranteed anatomical accuracy score.");
+print("NCC evaluates registered channel 01 against the current reference.");
 if (dry_run) {
-    File.saveString(script, normalize_folder(run_native) + "template_command.sh");
+    File.saveString(script, run_folder + "template_command.sh");
     print("Dry run: commands and population manifest saved; no registration performed.");
 } else {
     print("Running CMTK; per-sample logs are written under iteration_N/samples/.");
     run_output = run_shell_script(script, run_native, "template");
     print(run_output);
-    status_path = normalize_folder(run_native) + "pipeline_status.txt";
+    status_path = run_folder + "pipeline_status.txt";
     status = "missing";
     if (File.exists(status_path)) status = trim(File.openAsString(status_path));
     if (status != "0") {
         print("Template construction FAILED (status " + status + "). Inspect the sample and ADM logs.");
-        File.saveString(getInfo("log"), normalize_folder(run_native) + "template_command_log.txt");
+        File.saveString(getInfo("log"), run_folder + "template_command_log.txt");
         exit("No successful template run: " + run_native);
     }
-    iteration_name = trim(File.openAsString(normalize_folder(run_native) + "latest_iteration.txt"));
-    verdict = trim(File.openAsString(normalize_folder(run_native) + "convergence.txt"));
+    iteration_name = trim(File.openAsString(run_folder + "latest_iteration.txt"));
+    verdict = trim(File.openAsString(run_folder + "convergence.txt"));
     outputs = newArray();
-    iteration_native = normalize_folder(run_native) + iteration_name;
+    iteration_folder = run_folder + iteration_name + File.separator;
     for (ch = 0; ch < channels.length; ch++)
-        outputs = Array.concat(outputs, normalize_folder(iteration_native) + "template_" + channels[ch] + ".nrrd");
+        outputs = Array.concat(outputs, iteration_folder + "template_" + channels[ch] + ".nrrd");
     print("Iteration statistics:");
-    print(File.openAsString(normalize_folder(run_native) + "iterations.tsv"));
+    print(File.openAsString(run_folder + "iterations.tsv"));
     print("NCC by specimen in last iteration:");
-    print(File.openAsString(normalize_folder(iteration_native) + "ncc.tsv"));
+    print(File.openAsString(iteration_folder + "ncc.tsv"));
     print("Convergence: " + verdict);
     if (verdict == "MAX_ITERATIONS_REACHED") print("Target not met. The last iteration is a candidate, not a converged template.");
     print("Review anatomy and boundaries before using the latest template as a reference.");
     for (ch = 0; ch < outputs.length; ch++) print(outputs[ch]);
     if (show) Array.show(outputs);
 }
-File.saveString(getInfo("log"), normalize_folder(run_native) + "template_command_log.txt");
+File.saveString(getInfo("log"), run_folder + "template_command_log.txt");
 
 #@ String (visibility=MESSAGE, value="Written by Sandor Kovacs; using CMTK by Torsten Rohlfing", required=false) credit
 
