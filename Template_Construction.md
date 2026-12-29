@@ -12,8 +12,9 @@ On macOS/Linux, it locates the CMTK launcher or binary directory. There are
 no per-tool version probes; CMTK reports execution errors in the run logs.
 The installation must include `avg_adm` and `average_images`.
 
-Choose an initial template/seed and a separate output directory outside the
-input tree. Input images are discovered recursively using the existing
+Choose a seed and an output directory. Output can be inside the input tree.
+The scan skips generated Template_* subfolders containing population.tsv.
+One specimen is allowed for testing. Use multiple specimens for a population mean. Input images are discovered recursively using the existing
 `sample_01.nrrd`, `sample_02.nrrd`, etc. convention (also .nii and .pic).
 Channel 01 is mandatory; optional channels 02–04 must be present for **every**
 specimen if selected and must already occupy their own specimen's registration
@@ -24,7 +25,7 @@ Duplicate specimen names in separate folders have distinct numeric IDs.
 
 The interface retains existing affine/warp presets. Template construction always
 performs affine + nonrigid spline registration since `avg_adm` requires spline
-warps. The template-specific defaults are 16 CPU threads **per concurrent job**,
+warps. The template-specific defaults are 16 threads for each warp and for averaging,
 one concurrent job, at most five iterations, population mean NCC >= 0.95, and
 optional successive-template NCC >= 0.99 (enabled by default). These thresholds
 are configurable operational criteria, not published universal limits.
@@ -99,6 +100,10 @@ gate, two channels, quoting paths including spaces/apostrophes, parallel
 batches, non-blocking ADM warnings and unavailable NCC, and actual failures
 of registration, cohort-inconsistent ADM and inverse reformat (including
 empty final output).
+
+To run the full macro through the ImageJ interpreter with mock commands on
+Linux, set IJ_CLASSPATH to the path of ij.jar before running the test above.
+This checks repeated runs with nested PIC filenames and output inside the input tree.
 
 Real Fiji/CMTK execution is still required: run the dry-run then two or three
 small real scans in WSL, including spaces in Windows paths; verify NCC tables,
