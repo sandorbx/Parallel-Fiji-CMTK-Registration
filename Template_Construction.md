@@ -8,9 +8,9 @@ workflow; the ordinary registration macro remains unchanged.
 On Windows 10/11, it uses the default WSL distribution and the same CMTK
 discovery and Windows drive-letter path translation as the registration macro.
 Install CMTK in WSL as described in README.md; UNC paths are unsupported.
-On macOS/Linux, it uses the repository's native CMTK discovery logic.
-In addition to the usual registration tools, the macro validates
-`avg_adm` and `average_images`.
+On macOS/Linux, it locates the CMTK launcher or binary directory. There are
+no per-tool version probes; CMTK reports execution errors in the run logs.
+The installation must include `avg_adm` and `average_images`.
 
 Choose an initial template/seed and a separate output directory outside the
 input tree. Input images are discovered recursively using the existing
@@ -38,6 +38,8 @@ In iteration k, with current reference T_k:
    onto T_k's grid using the same sample warp (linear, float, zero outside).
 3. Measure CMTK similarity's named NCC field for each registered channel 01
    against T_k. Do not silently drop low-scoring or failed specimens.
+   An unavailable NCC is recorded as NA rather than aborting template creation.
+   Missing population NCC (or required stability NCC) cannot signal convergence.
 4. Calculate each channel's separate pixelwise mean using the frozen cohort.
    Calculate a mean normalized spline deformation with `avg_adm --no-ref-model
    --no-ref-data --output-warp`, using exactly the same samples. This excludes
@@ -94,7 +96,9 @@ The shell-building fragment is exercised by
 `python3 tests/test_template_shell.py` (requires Node and Bash). Mock CMTK
 tests cover two-round convergence, maximum-round termination, stability
 gate, two channels, quoting paths including spaces/apostrophes, parallel
-batches, and failures of registration, ADM, inverse reformat and NCC.
+batches, non-blocking ADM warnings and unavailable NCC, and actual failures
+of registration, cohort-inconsistent ADM and inverse reformat (including
+empty final output).
 
 Real Fiji/CMTK execution is still required: run the dry-run then two or three
 small real scans in WSL, including spaces in Windows paths; verify NCC tables,
