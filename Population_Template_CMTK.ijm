@@ -108,12 +108,9 @@ function normalize_folder(path) {
 
 function direct_cmtk_runtime(bin_folder) {
     bin_folder = normalize_folder(bin_folder);
-    required_tools = newArray("make_initial_affine", "registration", "warp", "reformatx", "similarity", "average_images", "avg_adm");
-    for (t = 0; t < required_tools.length; t++) {
-        if (!File.isFile(bin_folder + required_tools[t]))
-            return "";
-    }
-    return "direct|" + bin_folder;
+    if (File.isFile(bin_folder + "reformatx"))
+        return "direct|" + bin_folder;
+    return "";
 }
 
 function cmtk_runtime_from_folder(folder) {
@@ -177,58 +174,20 @@ function cmtk_tool(tool) {
     return "" + cmtk_tool_from_runtime(cmtk_runtime, tool);
 }
 
-function runtime_probe(runtime) {
-    required_tools = newArray("make_initial_affine", "registration", "warp", "reformatx", "similarity", "average_images", "avg_adm");
-    for (t = 0; t < required_tools.length; t++) {
-        tool_command = cmtk_tool_from_runtime(runtime, required_tools[t]);
-        probe_status = trim(exec("sh", "-c", tool_command + " --version >/dev/null 2>&1; echo $?"));
-        if (probe_status != "0")
-            return 0;
-    }
-    return 1;
-}
-
-function validate_posix_cmtk(runtime) {
-    required_tools = newArray("make_initial_affine", "registration", "warp", "reformatx", "similarity", "average_images", "avg_adm");
-    system_arch = trim(exec("uname", "-m"));
-    if (system_arch == "")
-        system_arch = "unknown";
-
-    for (t = 0; t < required_tools.length; t++) {
-        tool_command = cmtk_tool_from_runtime(runtime, required_tools[t]);
-        probe_status = trim(exec("sh", "-c", tool_command + " --version >/dev/null 2>&1; echo $?"));
-        if (probe_status != "0") {
-            probe_output = trim(exec("sh", "-c", tool_command + " --version 2>&1"));
-            if (probe_output == "")
-                probe_output = "No diagnostic output was returned.";
-            exit("CMTK validation failed for '" + required_tools[t] + "'.\n\nOperating system: " + os_name + "\nArchitecture: " + system_arch + "\nCMTK location: " + substring(runtime, indexOf(runtime, "|") + 1) + "\n\nCMTK output:\n" + probe_output + "\n\nCheck that this is a complete CMTK installation built for this system and that the executables are allowed to run.");
-        }
-    }
-
-    print("CMTK validated: " + substring(runtime, indexOf(runtime, "|") + 1));
-    print("System architecture: " + system_arch);
-}
-
-function first_valid_launcher(candidates) {
+// Discover the executable location; let CMTK report command failures.
+function first_launcher(candidates) {
     for (c = 0; c < candidates.length; c++) {
-        if (File.isFile(candidates[c])) {
-            runtime = "launcher|" + candidates[c];
-            if (runtime_probe(runtime))
-                return runtime;
-            print("Skipping unusable CMTK candidate: " + candidates[c]);
-        }
+        if (File.isFile(candidates[c]))
+            return "launcher|" + candidates[c];
     }
     return "";
 }
 
-function first_valid_direct_bin(candidates) {
+function first_direct_bin(candidates) {
     for (c = 0; c < candidates.length; c++) {
         runtime = direct_cmtk_runtime(candidates[c]);
-        if (runtime != "") {
-            if (runtime_probe(runtime))
-                return runtime;
-            print("Skipping unusable CMTK candidate: " + candidates[c]);
-        }
+        if (runtime != "")
+            return runtime;
     }
     return "";
 }
@@ -237,43 +196,33 @@ function resolve_posix_cmtk() {
     runtime = "";
 
     launcher = trim(exec("sh", "-c", "command -v cmtk 2>/dev/null || true"));
-    if (launcher != "" && File.isFile(launcher)) {
-        candidate = "launcher|" + launcher;
-        if (runtime_probe(candidate))
-            runtime = candidate;
-        else
-            print("Skipping unusable CMTK candidate from PATH: " + launcher);
-    }
+    if (launcher != "" && File.isFile(launcher))
+        runtime = "launcher|" + launcher;
 
     if (runtime == "") {
         reformatx_path = trim(exec("sh", "-c", "command -v reformatx 2>/dev/null || true"));
-        if (reformatx_path != "" && File.isFile(reformatx_path)) {
-            candidate = direct_cmtk_runtime(File.getDirectory(reformatx_path));
-            if (candidate != "" && runtime_probe(candidate))
-                runtime = candidate;
-            else if (candidate != "")
-                print("Skipping unusable direct CMTK tools from PATH: " + File.getDirectory(reformatx_path));
-        }
+        if (reformatx_path != "" && File.isFile(reformatx_path))
+            runtime = direct_cmtk_runtime(File.getDirectory(reformatx_path));
     }
 
     if (runtime == "" && platform == "mac") {
         launcher_candidates = newArray("/usr/local/bin/cmtk", "/opt/homebrew/bin/cmtk", "/opt/local/bin/cmtk");
-        runtime = first_valid_launcher(launcher_candidates);
+        runtime = first_launcher(launcher_candidates);
     }
 
     if (runtime == "" && platform == "mac") {
         bin_candidates = newArray("/usr/local/lib/cmtk/bin", "/usr/local/bin", "/opt/homebrew/lib/cmtk/bin", "/opt/homebrew/bin", "/opt/local/lib/cmtk/bin", "/opt/local/bin", "/Applications/IGSRegistrationTools/bin");
-        runtime = first_valid_direct_bin(bin_candidates);
+        runtime = first_direct_bin(bin_candidates);
     }
 
     if (runtime == "" && platform == "linux") {
         launcher_candidates = newArray("/usr/bin/cmtk", "/usr/local/bin/cmtk");
-        runtime = first_valid_launcher(launcher_candidates);
+        runtime = first_launcher(launcher_candidates);
     }
 
     if (runtime == "" && platform == "linux") {
         bin_candidates = newArray("/usr/lib/cmtk/bin", "/usr/local/lib/cmtk/bin", "/usr/bin", "/usr/local/bin");
-        runtime = first_valid_direct_bin(bin_candidates);
+        runtime = first_direct_bin(bin_candidates);
     }
 
     if (runtime == "") {
@@ -283,23 +232,7 @@ function resolve_posix_cmtk() {
             exit("CMTK was not found in the selected folder.\n\nChoose the CMTK installation root, the folder containing the 'cmtk' launcher, or the folder containing make_initial_affine, registration, warp, reformatx, similarity, average_images and avg_adm.");
     }
 
-    validate_posix_cmtk(runtime);
     return runtime;
-}
-
-function validate_wsl_cmtk() {
-    required_tools = newArray("make_initial_affine", "registration", "warp", "reformatx", "similarity", "average_images", "avg_adm");
-    for (t = 0; t < required_tools.length; t++) {
-        tool = required_tools[t];
-        probe_status = trim(exec("wsl", "sh", "-lc", "cmtk " + tool + " --version >/dev/null 2>&1; echo $?"));
-        if (probe_status != "0") {
-            probe_output = trim(exec("wsl", "sh", "-lc", "cmtk " + tool + " --version 2>&1"));
-            if (probe_output == "")
-                probe_output = "No diagnostic output was returned.";
-            exit("WSL/CMTK validation failed for '" + tool + "'.\n\nCMTK must be installed in the default WSL distribution.\nFor Ubuntu: sudo apt install cmtk\n\nCMTK output:\n" + probe_output);
-        }
-    }
-    print("WSL/CMTK validated");
 }
 
 function path_translate_windows(winpath) {
@@ -334,19 +267,11 @@ function run_shell_script(script_text, log_dir, datestamp) {
 // ---------- Template-specific engine ----------
 // Each selected channel must be present exactly once in every sample.
 // The seed defines the output lattice but is not an extra population member.
-function slash_path(path) {
-    return replace(path, "\\", "/");
-}
 function comparable_path(path) {
-    path = slash_path(path);
+    path = replace(path, "\\", "/");
     while (lengthOf(path) > 1 && endsWith(path, "/"))
         path = substring(path, 0, lengthOf(path)-1);
     if (platform == "windows") path = toLowerCase(path);
-    return path;
-}
-function checked_path(path) {
-    if (indexOf(path, "\n") >= 0 || indexOf(path, "\r") >= 0 || indexOf(path, "\t") >= 0)
-        exit("Tabs and newlines in file paths are not supported: " + path);
     return path;
 }
 function scan_folders(dir) {
@@ -382,7 +307,7 @@ function sample_channel(dir, entries, base, channel) {
         }
     }
     if (match == "") exit("Missing channel " + channel + " for " + dir + base);
-    return checked_path(match);
+    return match;
 }
 function metric_option(metric) {
     if (metric == "Normalized Mutual Information") return "--nmi";
@@ -394,7 +319,7 @@ function metric_option(metric) {
 function wait_batch() {
     // Wait for EVERY PID: bare wait does not reliably propagate worker failure.
     return "failed=0\nfor pid in $pids; do\n  wait \"$pid\" || failed=1\ndone\n" +
-           "if [ \"$failed\" -ne 0 ]; then echo 'Registration/reformat/QC failed; see sample logs.'; exit 1; fi\npids=''\n";
+           "if [ \"$failed\" -ne 0 ]; then echo 'Registration/reformat failed; see sample logs.'; exit 1; fi\npids=''\n";
 }
 
 if (isOpen("Log")) {
@@ -404,20 +329,17 @@ if (isOpen("Log")) {
 os_name = getInfo("os.name");
 platform = detect_platform(os_name);
 print("Template construction: " + os_name + " (" + platform + ")");
-if (platform == "windows")
-    validate_wsl_cmtk();
-else
+if (platform != "windows")
     cmtk_runtime = resolve_posix_cmtk();
 
-seed_native = checked_path("" + refbrain);
-input_native = checked_path("" + image_dir);
-output_native = checked_path("" + reg_dir);
+seed_native = "" + refbrain;
+input_native = "" + image_dir;
+output_native = "" + reg_dir;
 initial_seed = q(cmtk_path(seed_native));
 input_cmp = comparable_path(input_native);
 output_cmp = comparable_path(output_native);
 if (output_cmp == input_cmp || startsWith(output_cmp, input_cmp + "/"))
     exit("Choose an output directory outside the input image tree. This prevents prior reformats from becoming specimens.");
-if (!File.exists(seed_native)) exit("Seed not found: " + seed_native);
 
 channels = newArray("01");
 if (rx2) channels = Array.concat(channels, "02");
@@ -434,23 +356,21 @@ for (d = 0; d < folders.length; d++) {
         filename_base = File.getNameWithoutExtension(entries[f]);
         if (endsWith(filename_base, "_01")) {
             base = substring(filename_base, 0, lengthOf(filename_base)-3);
-            for (ch = 0; ch < channels.length; ch++)
-                sample_sources = Array.concat(sample_sources, sample_channel(folders[d], entries, base, channels[ch]));
+            for (ch = 0; ch < channels.length; ch++) {
+                sample_path = "" + sample_channel(folders[d], entries, base, channels[ch]);
+                sample_sources = Array.concat(sample_sources, sample_path);
+            }
             sample_count++;
         }
     }
 }
 if (sample_count < 2) exit("Template construction requires at least two samples with channel 01.");
-if (T < 1 || para < 1) exit("Thread and parallel job counts must be positive.");
-if (max_iterations < 1 || target_ncc < 0 || target_ncc > 1 || stability_ncc < 0 || stability_ncc > 1)
-    exit("Invalid convergence settings.");
 
 getDateAndTime(year, month, dayOfWeek, dayOfMonth, hour, minute, second, msec);
 stamp = "" + year + "-" + (month+1) + "-" + dayOfMonth + "_" + hour + "-" + minute + "-" + second + "-" + msec;
 run_native = normalize_folder(output_native) + "Template_" + stamp;
 if (File.exists(run_native)) exit("Run directory already exists: " + run_native);
 File.makeDirectory(run_native);
-if (!File.isDirectory(run_native)) exit("Cannot create run directory: " + run_native);
 root = cmtk_path(run_native);
 manifest = "sample_id\tchannel\tsource_path\n";
 for (s = 0; s < sample_count; s++)
@@ -497,18 +417,17 @@ for (iteration = 1; iteration <= max_iterations; iteration++) {
             init_option = " --initxlate";
         } else {
             script += cmtk_tool("make_initial_affine") + threads + " " + init_mode + " " + seed + " " + source + " " + init + "\n";
-            script += "test -e " + init + "\n";
+
             init_option = " --initial " + init;
         }
         script += cmtk_tool("registration") + threads + init_option + " " + aff_metric +
             " --dofs " + dof1 + " --dofs " + dof2 + " --exploration " + affine_X +
             " --accuracy " + affine_accuracy + finalres + " -o " + aff + " " + seed + " " + source + "\n";
-        script += "test -e " + aff + "\n";
+
         // A nonzero Jacobian penalty is retained from the original template macro.
         script += cmtk_tool("warp") + threads + " " + warp_metric + " --jacobian-weight 1e-5 " + speed +
             " -e " + X + " --grid-spacing " + G + " --energy-weight 1e-1 --refine " + R +
             " --coarsest " + C + " --ic-weight 0 --accuracy " + warp_accuracy + finalres + " -o " + w + " " + aff + "\n";
-        script += "test -e " + w + "\n";
 
         for (ch = 0; ch < channels.length; ch++) {
             channel = channels[ch];
@@ -518,16 +437,17 @@ for (iteration = 1; iteration <= max_iterations; iteration++) {
             average_args[ch] += " " + registered;
             script += cmtk_tool("reformatx") + threads + " --linear --float --pad-out 0 -o " + registered +
                 " --floating " + floating + " " + seed + " " + w + "\n";
-            script += "test -s " + registered + "\n";
         }
 
         qc_raw = q(sample_root + "/similarity.txt");
         qc_row = q(sample_root + "/ncc.tsv");
         qc_files += " " + qc_row;
-        script += cmtk_tool("similarity") + threads + " --grey " + seed + " " + q(sample_root + "/registered_01.nrrd") + " > " + qc_raw + "\n";
-        // Interpret the named NCC field, not a positional guess. Fail on missing/nonfinite values.
-        awk_program = "$1==\"SIM\" { for(i=1;i<=NF;i++) if($i==\"NCC\") col=i } $1==\"SIMval\" && col && $col ~ /^[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?$/ { if($col>=-1 && $col<=1) { print id \"\\t\" $col; good++ } } END { if(good!=1) exit 1 }";
+        // A missing NCC is a diagnostic limitation, not a failed registration.
+        // Never allow an unavailable metric to satisfy the convergence criterion.
+        awk_program = "$1==\"SIM\" { for(i=1;i<=NF;i++) if($i==\"NCC\") col=i } $1==\"SIMval\" && col && $col ~ /^[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?$/ { if($col>=-1 && $col<=1) { value=$col; good++ } } END { if(good==1) print id \"\\t\" value; else print id \"\\tNA\" }";
+        script += "if " + cmtk_tool("similarity") + threads + " --grey " + seed + " " + q(sample_root + "/registered_01.nrrd") + " > " + qc_raw + " 2>&1; then\n";
         script += "awk -v id=" + q(id) + " " + q(awk_program) + " " + qc_raw + " > " + qc_row + "\n";
+        script += "else\nprintf '%s\\tNA\\n' " + q(id) + " > " + qc_row + "\nfi\n";
         script += ") > " + q(sample_root + "/sample.log") + " 2>&1 &\npids=\"$pids $!\"\n";
         if ((s+1)%para == 0 || s+1 == sample_count) script += wait_batch();
     }
@@ -543,8 +463,8 @@ for (iteration = 1; iteration <= max_iterations; iteration++) {
     script += cmtk_tool("avg_adm") + threads + " --no-ref-model --no-ref-data --output-warp " + meanwarp + warp_args + " > " + adm_log + " 2>&1\n";
     script += "cat " + adm_log + "\n";
     script += "test -s " + meanwarp + "\n";
-    // CMTK can skip incompatible control-point grids with a warning and exit zero.
-    script += "if grep -Ei 'warning:|error:' " + adm_log + "; then echo 'ADM diagnostics require review; refusing to publish a potentially inconsistent template.'; exit 1; fi\n";
+    // A skipped warp changes the cohort; ordinary warnings are informational.
+    script += "if grep -Ei 'skipping this sample|differing numbers of parameters|incompatible grid|error:' " + adm_log + "; then echo 'ADM could not use the complete cohort; see avg_adm.log.'; exit 1; fi\n";
 
     for (ch = 0; ch < channels.length; ch++) {
         channel = channels[ch];
@@ -552,7 +472,7 @@ for (iteration = 1; iteration <= max_iterations; iteration++) {
         pending = q(round_root + "/template_" + channel + ".pending.nrrd");
         script += "echo 'Averaging channel " + channel + "'\n";
         script += cmtk_tool("average_images") + threads + " --avg --float --outfile-name " + mean + average_args[ch] + "\n";
-        script += "test -s " + mean + "\n";
+
         script += cmtk_tool("reformatx") + threads + " --linear --float --pad-out 0 -o " + pending +
             " --floating " + mean + " -- " + seed + " --inverse " + meanwarp + "\n";
         script += "test -s " + pending + "\n";
@@ -561,10 +481,11 @@ for (iteration = 1; iteration <= max_iterations; iteration++) {
     // from the population metric. It is not a displacement or Jacobian test.
     stability_raw = q(round_root + "/successive_template_similarity.txt");
     stability_row = q(round_root + "/successive_template_ncc.tsv");
-    script += cmtk_tool("similarity") + threads + " --grey " + seed + " " + q(round_root + "/template_01.pending.nrrd") + " > " + stability_raw + "\n";
+    script += "if " + cmtk_tool("similarity") + threads + " --grey " + seed + " " + q(round_root + "/template_01.pending.nrrd") + " > " + stability_raw + " 2>&1; then\n";
     script += "awk -v id=template " + q(awk_program) + " " + stability_raw + " > " + stability_row + "\n";
+    script += "else\nprintf 'template\\tNA\\n' > " + stability_row + "\nfi\n";
     script += "stability=$(awk '{print $2}' " + stability_row + ")\n";
-    summary_awk = "NR>1 {v=$2; sum+=v; if(n==0||v<lo)lo=v; if(n==0||v>hi)hi=v; n++} END {if(n!=expected)exit 1; printf \"%s\\t%d\\t%.8g\\t%.8g\\t%.8g\\t%s\\n\",round,n,sum/n,lo,hi,stability}";
+    summary_awk = "NR>1 {n++; if($2!=\"NA\"){v=$2; sum+=v; if(valid==0||v<lo)lo=v; if(valid==0||v>hi)hi=v; valid++}} END {if(n!=expected||valid!=expected) printf \"%s\\t%d\\tNA\\tNA\\tNA\\t%s\\n\",round,expected,stability; else printf \"%s\\t%d\\t%.8g\\t%.8g\\t%.8g\\t%s\\n\",round,n,sum/n,lo,hi,stability}";
     script += "stats=$(awk -v round=" + iteration + " -v expected=" + sample_count + " -v stability=\"$stability\" " + q(summary_awk) + " " + q(round_root + "/ncc.tsv") + ")\n";
     script += "printf '%s\\n' \"$stats\" >> " + summary_path + "\necho \"Iteration statistics: $stats\"\n";
     // Only publish final names once every channel has been built.
@@ -574,8 +495,8 @@ for (iteration = 1; iteration <= max_iterations; iteration++) {
     }
     script += "printf '%s\\n' " + q(round_name) + " > " + latest_path + "\n";
     script += "mean=$(printf '%s\\n' \"$stats\" | awk '{print $3}')\n";
-    condition = "BEGIN{exit !(mean>=target";
-    if (require_stability) condition += " && stability>=stable_target";
+    condition = "BEGIN{exit !(mean!=\"NA\" && mean>=target";
+    if (require_stability) condition += " && stability!=\"NA\" && stability>=stable_target";
     condition += ")}";
     script += "if awk -v mean=\"$mean\" -v target=" + target_ncc + " -v stability=\"$stability\" -v stable_target=" + stability_ncc + " " + q(condition) + "; then converged=1; fi\n";
     script += "fi\n";
@@ -597,7 +518,7 @@ if (dry_run) {
     File.saveString(script, normalize_folder(run_native) + "template_command.sh");
     print("Dry run: commands and population manifest saved; no registration performed.");
 } else {
-    print("Running CMTK; per-sample details are written under samples/.");
+    print("Running CMTK; per-sample logs are written under iteration_N/samples/.");
     run_output = run_shell_script(script, run_native, "template");
     print(run_output);
     status_path = normalize_folder(run_native) + "pipeline_status.txt";
@@ -614,13 +535,6 @@ if (dry_run) {
     iteration_native = normalize_folder(run_native) + iteration_name;
     for (ch = 0; ch < channels.length; ch++)
         outputs = Array.concat(outputs, normalize_folder(iteration_native) + "template_" + channels[ch] + ".nrrd");
-    for (ch = 0; ch < outputs.length; ch++) {
-        if (!File.exists(outputs[ch])) {
-            print("Expected output missing: " + outputs[ch]);
-            File.saveString(getInfo("log"), normalize_folder(run_native) + "template_command_log.txt");
-            exit("Template result incomplete.");
-        }
-    }
     print("Iteration statistics:");
     print(File.openAsString(normalize_folder(run_native) + "iterations.tsv"));
     print("NCC by specimen in last iteration:");
